@@ -2,9 +2,9 @@
 
 [English](README.md)
 
-Конфигуратор приводит MySQL data source в Redash к переменным среды. По расписанию он создаёт недостающие source, обновляет параметры подключения, проверяет, что сохранённый пароль ещё подходит, и выдаёт группам full access или view only.
+Конфигуратор приводит MySQL и MongoDB data source в Redash к переменным среды. По расписанию он создаёт недостающие source, обновляет параметры подключения, проверяет, что сохранённый пароль ещё подходит, и выдаёт группам full access или view only.
 
-Он ходит в HTTP API Redash от имени администратора. Redash он не устанавливает и к MySQL сам не подключается. Путь в `SOURCE_<ID>_SSL_CACERT` — это путь на сервере Redash.
+Он ходит в HTTP API Redash от имени администратора. Redash он не устанавливает и к базам сам не подключается. Путь в `SOURCE_<ID>_SSL_CACERT` — это путь на сервере Redash.
 
 ## Пример
 
@@ -27,7 +27,7 @@ SOURCE_EU_AUTH_WRITE_GROUPS=auth-writers
 SOURCE_EU_AUTH_READ_GROUPS=auth-readers
 ```
 
-На каждом проходе MySQL `use_ssl` выставляется в true, а `ssl_mode` — в `required`. Группа `auth-writers` может выполнять и редактировать запросы. `auth-readers` может только смотреть. Если группы ещё нет, она создаётся. Второй source — это ещё один набор `SOURCE_<ID>_NAME`. Отдельного списка source нет.
+На каждом проходе MySQL `use_ssl` выставляется в true, а `ssl_mode` — в `required`. Группа `auth-writers` может выполнять и редактировать запросы. `auth-readers` может только смотреть. Если группы ещё нет, она создаётся. Для MongoDB вместо хоста и порта задаётся строка подключения, см. [MongoDB](docs/usage.ru.md#mongodb). Второй source — это ещё один набор `SOURCE_<ID>_NAME`. Отдельного списка source нет.
 
 Поля, проверка пароля и пример Deployment описаны в [использовании конфигуратора](docs/usage.ru.md).
 

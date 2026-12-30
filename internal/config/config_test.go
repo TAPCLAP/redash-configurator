@@ -118,7 +118,7 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 		env := clone(base)
 		env["SOURCE_BLABLA_DBTYPE"] = "postgres"
 		_, err := Parse(env)
-		if err == nil || !strings.Contains(err.Error(), "only mysql is supported") {
+		if err == nil || !strings.Contains(err.Error(), "only mysql and mongodb are supported") {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -149,6 +149,52 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+}
+
+func TestParseMongoDB(t *testing.T) {
+	base := map[string]string{
+		"REDASH_URL":                 "https://redash.example.com",
+		"REDASH_API_KEY":             "secret",
+		"SOURCE_M_NAME":              "teams",
+		"SOURCE_M_DBTYPE":            "MongoDB",
+		"SOURCE_M_CONNECTION_STRING": "mongodb://a:27017,b:27017/?authSource=teams&tls=true",
+		"SOURCE_M_USER":              "teams",
+		"SOURCE_M_PASSWORD":          "p@ss",
+		"SOURCE_M_DBNAME":            "teams",
+	}
+
+	env := clone(base)
+	env["SOURCE_M_FLATTEN"] = "TRUE"
+	env["SOURCE_M_READ_PREFERENCE"] = "nearest"
+	env["SOURCE_M_REPLICA_SET"] = "rs0"
+	cfg, err := Parse(env)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	src := cfg.Sources[0]
+	if src.DBType != TypeMongoDB || src.ConnectionString != base["SOURCE_M_CONNECTION_STRING"] || src.Flatten != "True" || src.ReadPreference != "nearest" || src.ReplicaSetName != "rs0" {
+		t.Fatalf("source = %+v", src)
+	}
+
+	for name, tc := range map[string]struct{ key, value, want string }{
+		"no connection string": {"SOURCE_M_CONNECTION_STRING", "", "SOURCE_M_CONNECTION_STRING is required"},
+		"credentials":          {"SOURCE_M_CONNECTION_STRING", "mongodb://teams:hunter2@a:27017", "must not contain a user or password"},
+		"scheme":               {"SOURCE_M_CONNECTION_STRING", "a:27017", "must start with"},
+		"flatten":              {"SOURCE_M_FLATTEN", "yep", "SOURCE_M_FLATTEN"},
+		"read preference":      {"SOURCE_M_READ_PREFERENCE", "any", "SOURCE_M_READ_PREFERENCE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := clone(base)
+			env[tc.key] = tc.value
+			_, err := Parse(env)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v", err)
+			}
+			if strings.Contains(err.Error(), "hunter2") {
+				t.Fatalf("error leaks the password: %v", err)
+			}
+		})
+	}
 }
 
 func TestParseSyncInterval(t *testing.T) {

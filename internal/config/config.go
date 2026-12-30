@@ -7,16 +7,22 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
+// Supported values of SOURCE_<ID>_DBTYPE. They match the Redash data source types.
 const (
-	defaultSyncInterval = 5 * time.Minute
-	mysqlType           = "mysql"
+	TypeMySQL   = "mysql"
+	TypeMongoDB = "mongodb"
 )
+
+const defaultSyncInterval = 5 * time.Minute
+
+var readPreferences = []string{"primary", "primaryPreferred", "secondary", "secondaryPreferred", "nearest"}
 
 // sourceNameKey matches SOURCE_<ID>_NAME and not SOURCE_<ID>_DBNAME.
 var sourceNameKey = regexp.MustCompile(`^SOURCE_([A-Z0-9_]+)_NAME$`)
@@ -29,7 +35,9 @@ type Config struct {
 	Sources      []Source
 }
 
-// Source is one MySQL data source. EnvID is the SOURCE_<ID> key and is not the Redash name.
+// Source is one data source. EnvID is the SOURCE_<ID> key and is not the Redash name.
+// Host, Port, and SSLCACert are set for MySQL only. ConnectionString, ReplicaSetName,
+// ReadPreference, and Flatten are set for MongoDB only; the last three are empty when unmanaged.
 type Source struct {
 	EnvID       string
 	Name        string
@@ -42,6 +50,11 @@ type Source struct {
 	SSLCACert   string
 	WriteGroups []string
 	ReadGroups  []string
+
+	ConnectionString string
+	ReplicaSetName   string
+	ReadPreference   string
+	Flatten          string
 }
 
 // Load reads configuration from the process environment.
@@ -147,28 +160,53 @@ func parseSource(env map[string]string, id string) (Source, error) {
 		return value
 	}
 
-	name := require("NAME")
-	host := require("HOST")
-	user := require("USER")
-	password := require("PASSWORD")
-	dbName := require("DBNAME")
-	dbType := require("DBTYPE")
-	portRaw := require("PORT")
-
-	port := 0
-	if portRaw != "" {
-		parsed, err := strconv.Atoi(portRaw)
-		if err != nil || parsed < 1 || parsed > 65535 {
-			errs = append(errs, fmt.Errorf("%s must be a TCP port", envKey(id, "PORT")))
-		} else {
-			port = parsed
-		}
+	src := Source{
+		EnvID:    id,
+		Name:     require("NAME"),
+		User:     require("USER"),
+		Password: require("PASSWORD"),
+		DBName:   require("DBNAME"),
 	}
 
-	if dbType != "" && !strings.EqualFold(dbType, mysqlType) {
-		errs = append(errs, fmt.Errorf("%s: only mysql is supported", envKey(id, "DBTYPE")))
-	} else if dbType != "" {
-		dbType = mysqlType
+	switch dbType := require("DBTYPE"); strings.ToLower(dbType) {
+	case TypeMySQL:
+		src.DBType = TypeMySQL
+		src.Host = require("HOST")
+		if portRaw := require("PORT"); portRaw != "" {
+			port, err := strconv.Atoi(portRaw)
+			if err != nil || port < 1 || port > 65535 {
+				errs = append(errs, fmt.Errorf("%s must be a TCP port", envKey(id, "PORT")))
+			}
+			src.Port = port
+		}
+		src.SSLCACert = strings.TrimSpace(env[envKey(id, "SSL_CACERT")])
+	case TypeMongoDB:
+		src.DBType = TypeMongoDB
+		src.ConnectionString = require("CONNECTION_STRING")
+		if err := checkConnectionString(src.ConnectionString); err != nil {
+			errs = append(errs, fmt.Errorf("%s %w", envKey(id, "CONNECTION_STRING"), err))
+		}
+		src.ReplicaSetName = strings.TrimSpace(env[envKey(id, "REPLICA_SET")])
+		if raw := strings.TrimSpace(env[envKey(id, "READ_PREFERENCE")]); raw != "" {
+			if !slices.Contains(readPreferences, raw) {
+				errs = append(errs, fmt.Errorf("%s must be one of %s", envKey(id, "READ_PREFERENCE"), strings.Join(readPreferences, ", ")))
+			}
+			src.ReadPreference = raw
+		}
+		if raw := strings.TrimSpace(env[envKey(id, "FLATTEN")]); raw != "" {
+			switch strings.ToLower(raw) {
+			case "true":
+				src.Flatten = "True"
+			case "false":
+				src.Flatten = "False"
+			default:
+				errs = append(errs, fmt.Errorf("%s must be true or false", envKey(id, "FLATTEN")))
+			}
+		}
+	case "":
+		// require has already reported the missing DBTYPE.
+	default:
+		errs = append(errs, fmt.Errorf("%s: only mysql and mongodb are supported", envKey(id, "DBTYPE")))
 	}
 
 	writeGroups := splitGroups(env[envKey(id, "WRITE_GROUPS")])
@@ -180,19 +218,24 @@ func parseSource(env map[string]string, id string) (Source, error) {
 	if len(errs) > 0 {
 		return Source{}, errors.Join(errs...)
 	}
-	return Source{
-		EnvID:       id,
-		Name:        name,
-		Host:        host,
-		Port:        port,
-		User:        user,
-		Password:    password,
-		DBName:      dbName,
-		DBType:      dbType,
-		SSLCACert:   strings.TrimSpace(env[envKey(id, "SSL_CACERT")]),
-		WriteGroups: writeGroups,
-		ReadGroups:  readGroups,
-	}, nil
+	src.WriteGroups = writeGroups
+	src.ReadGroups = readGroups
+	return src, nil
+}
+
+// checkConnectionString rejects credentials inside the string: Redash does not mask it.
+// The error must not repeat the value, which may hold a password.
+func checkConnectionString(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if !strings.HasPrefix(raw, "mongodb://") && !strings.HasPrefix(raw, "mongodb+srv://") {
+		return errors.New("must start with mongodb:// or mongodb+srv://")
+	}
+	if strings.Contains(raw, "@") {
+		return errors.New("must not contain a user or password: set them in _USER and _PASSWORD")
+	}
+	return nil
 }
 
 func envKey(id, field string) string {
