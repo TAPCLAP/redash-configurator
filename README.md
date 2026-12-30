@@ -2,9 +2,9 @@
 
 [Russian](README_ru.md)
 
-The configurator keeps MySQL data sources in Redash aligned with environment variables. On a schedule it creates missing sources, updates connection settings, checks that the saved password still works, and grants groups full access or view-only access.
+The configurator keeps MySQL and MongoDB data sources in Redash aligned with environment variables. On a schedule it creates missing sources, updates connection settings, checks that the saved password still works, and grants groups full access or view-only access.
 
-It talks to the Redash HTTP API as an admin user. It does not install Redash and it does not open a MySQL connection of its own. The CA path in `SOURCE_<ID>_SSL_CACERT` is a path on the Redash server.
+It talks to the Redash HTTP API as an admin user. It does not install Redash and it does not open a database connection of its own. The CA path in `SOURCE_<ID>_SSL_CACERT` is a path on the Redash server.
 
 ## Example
 
@@ -29,7 +29,7 @@ SOURCE_EU_AUTH_READ_GROUPS=auth-readers
 
 Every pass sets MySQL `use_ssl` to true and `ssl_mode` to `required`. `auth-writers` can query and edit. `auth-readers` can view. Groups that do not exist yet are created. A second source is another `SOURCE_<ID>_NAME` group. There is no separate list of sources.
 
-Field-by-field behavior, the password check, and a Deployment example are in [Using the configurator](docs/usage.md).
+MongoDB sources take a connection string instead of a host and port, see [MongoDB](docs/usage.md#mongodb). Field-by-field behavior, the password check, and a Deployment example are in [Using the configurator](docs/usage.md).
 
 ## Run
 

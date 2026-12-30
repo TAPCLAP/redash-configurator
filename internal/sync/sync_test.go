@@ -31,7 +31,7 @@ func TestClassifyTest(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := classifyTest(tc.result); got != tc.want {
+			if got := classifyTest(config.TypeMySQL, tc.result); got != tc.want {
 				t.Fatalf("classify = %s, want %s", got, tc.want)
 			}
 		})
@@ -41,7 +41,7 @@ func TestClassifyTest(t *testing.T) {
 func TestDriftedFields(t *testing.T) {
 	src := sampleSource()
 	current := redash.DataSource{
-		Type: mysqlType,
+		Type: config.TypeMySQL,
 		Options: map[string]any{
 			"host":     "db.internal",
 			"port":     float64(3306),
@@ -188,7 +188,7 @@ func TestRunUpdatesChangedOptions(t *testing.T) {
 			10: {
 				ID:   10,
 				Name: src.Name,
-				Type: mysqlType,
+				Type: config.TypeMySQL,
 				Options: map[string]any{
 					"host":     "old.internal",
 					"port":     float64(3306),
@@ -222,7 +222,7 @@ func TestRunPasswordCheck(t *testing.T) {
 		return redash.DataSource{
 			ID:   10,
 			Name: src.Name,
-			Type: mysqlType,
+			Type: config.TypeMySQL,
 			Options: map[string]any{
 				"host":     src.Host,
 				"port":     float64(src.Port),
@@ -316,6 +316,108 @@ func TestRunContinuesAfterSourceError(t *testing.T) {
 	}
 }
 
+func sampleMongoSource() config.Source {
+	return config.Source{
+		EnvID:            "MONGO",
+		Name:             "teams",
+		User:             "teams",
+		Password:         "p@ss",
+		DBName:           "teams",
+		DBType:           config.TypeMongoDB,
+		ConnectionString: "mongodb://a:27017,b:27017/?replicaSet=rs0",
+	}
+}
+
+func storedMongoSource(src config.Source) redash.DataSource {
+	return redash.DataSource{
+		ID:   10,
+		Name: src.Name,
+		Type: config.TypeMongoDB,
+		Options: map[string]any{
+			"connectionString": src.ConnectionString,
+			"username":         src.User,
+			"password":         redash.SecretPlaceholder,
+			"dbName":           src.DBName,
+			"flatten":          "False",
+			"readPreference":   "secondaryPreferred",
+		},
+		Groups: map[int]bool{1: false},
+	}
+}
+
+func TestRunMongoDB(t *testing.T) {
+	groups := []redash.Group{{ID: 1, Name: "default", Type: "builtin"}}
+	ok := redash.TestResult{OK: true, Message: "success"}
+	run := func(t *testing.T, api *fakeAPI, src config.Source) {
+		t.Helper()
+		if err := New(api, []config.Source{src}, nil).Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("creates with groups", func(t *testing.T) {
+		src := sampleMongoSource()
+		src.ReadGroups = []string{"readers"}
+		api := &fakeAPI{groups: slices.Clone(groups), tests: []redash.TestResult{ok}}
+		run(t, api, src)
+		want := map[string]any{
+			"connectionString": src.ConnectionString,
+			"username":         src.User,
+			"password":         src.Password,
+			"dbName":           src.DBName,
+		}
+		if len(api.created) != 1 || !maps.Equal(api.created[0].options, want) {
+			t.Fatalf("created = %#v", api.created)
+		}
+		if len(api.added) != 1 || len(api.perms) != 1 || !api.perms[0].viewOnly {
+			t.Fatalf("added = %+v perms = %+v", api.added, api.perms)
+		}
+	})
+
+	t.Run("unmanaged options are not drift", func(t *testing.T) {
+		src := sampleMongoSource()
+		api := &fakeAPI{groups: groups, sources: map[int]redash.DataSource{10: storedMongoSource(src)}, tests: []redash.TestResult{ok}}
+		run(t, api, src)
+		if len(api.updated) != 0 {
+			t.Fatalf("updated = %#v", api.updated)
+		}
+	})
+
+	t.Run("managed option is updated", func(t *testing.T) {
+		src := sampleMongoSource()
+		src.Flatten = "True"
+		api := &fakeAPI{groups: groups, sources: map[int]redash.DataSource{10: storedMongoSource(src)}, tests: []redash.TestResult{ok}}
+		run(t, api, src)
+		if len(api.updated) != 1 || api.updated[0].options["flatten"] != "True" || api.updated[0].options["readPreference"] != "secondaryPreferred" {
+			t.Fatalf("updated = %#v", api.updated)
+		}
+	})
+
+	t.Run("authentication failure updates password", func(t *testing.T) {
+		src := sampleMongoSource()
+		denied := redash.TestResult{Message: "Authentication failed., full error: {'ok': 0.0, 'code': 18, 'codeName': 'AuthenticationFailed'}"}
+		api := &fakeAPI{groups: groups, sources: map[int]redash.DataSource{10: storedMongoSource(src)}, tests: []redash.TestResult{denied, ok}}
+		run(t, api, src)
+		if len(api.updated) != 1 || api.updated[0].options["password"] != src.Password {
+			t.Fatalf("updated = %#v", api.updated)
+		}
+	})
+
+	t.Run("type change drops old options", func(t *testing.T) {
+		src := sampleMongoSource()
+		old := sampleSource()
+		old.Name = src.Name
+		api := &fakeAPI{groups: groups, sources: map[int]redash.DataSource{10: storedSource(old, 10)}, tests: []redash.TestResult{ok}}
+		run(t, api, src)
+		if len(api.updated) != 1 {
+			t.Fatalf("updated = %#v", api.updated)
+		}
+		if _, found := api.updated[0].options["passwd"]; found {
+			t.Fatalf("options = %#v", api.updated[0].options)
+		}
+	})
+}
+
 func sampleSource() config.Source {
 	return config.Source{
 		EnvID:    "BLABLA",
@@ -325,7 +427,7 @@ func sampleSource() config.Source {
 		User:     "reader",
 		Password: "p@ss",
 		DBName:   "analytics",
-		DBType:   mysqlType,
+		DBType:   config.TypeMySQL,
 	}
 }
 
@@ -333,7 +435,7 @@ func storedSource(src config.Source, id int) redash.DataSource {
 	return redash.DataSource{
 		ID:   id,
 		Name: src.Name,
-		Type: mysqlType,
+		Type: config.TypeMySQL,
 		Options: map[string]any{
 			"host":     src.Host,
 			"port":     float64(src.Port),

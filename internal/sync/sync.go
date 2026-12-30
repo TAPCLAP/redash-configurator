@@ -1,4 +1,4 @@
-// Package sync reconciles Redash MySQL data sources and group access with the desired configuration.
+// Package sync reconciles Redash data sources and group access with the desired configuration.
 package sync
 
 import (
@@ -16,7 +16,6 @@ import (
 )
 
 const (
-	mysqlType       = "mysql"
 	sslModeRequired = "required"
 	groupBuiltin    = "builtin"
 
@@ -91,7 +90,7 @@ func (s *Syncer) syncSource(ctx context.Context, src config.Source, byName map[s
 
 	current, found := byName[src.Name]
 	if !found {
-		created, err := s.api.CreateDataSource(ctx, src.Name, mysqlType, applyOptions(nil, src, true))
+		created, err := s.api.CreateDataSource(ctx, src.Name, src.DBType, applyOptions(nil, src, true))
 		if err != nil {
 			return err
 		}
@@ -105,7 +104,7 @@ func (s *Syncer) syncSource(ctx context.Context, src config.Source, byName map[s
 		}
 		fields := driftedFields(full, src)
 		if len(fields) > 0 {
-			updated, err := s.api.UpdateDataSource(ctx, full.ID, src.Name, mysqlType, applyOptions(full.Options, src, true))
+			updated, err := s.api.UpdateDataSource(ctx, full.ID, src.Name, src.DBType, applyOptions(baseOptions(full, src), src, true))
 			if err != nil {
 				return err
 			}
@@ -126,13 +125,13 @@ func (s *Syncer) confirmPassword(ctx context.Context, src config.Source, full re
 	if err != nil {
 		return full, err
 	}
-	switch classifyTest(result) {
+	switch classifyTest(src.DBType, result) {
 	case testOK:
 		s.log.Info("data source up to date", "source", src.Name, "data_source_id", full.ID)
 		return full, nil
 	case testAccessDenied:
 		s.log.Info("stored password rejected, updating", "source", src.Name, "data_source_id", full.ID)
-		updated, err := s.api.UpdateDataSource(ctx, full.ID, src.Name, mysqlType, applyOptions(full.Options, src, true))
+		updated, err := s.api.UpdateDataSource(ctx, full.ID, src.Name, src.DBType, applyOptions(baseOptions(full, src), src, true))
 		if err != nil {
 			return full, err
 		}
@@ -274,21 +273,31 @@ func planGroupActions(current map[int]bool, byID map[int]redash.Group, byName ma
 	return actions, nil
 }
 
-func classifyTest(result redash.TestResult) string {
+func classifyTest(dbType string, result redash.TestResult) string {
 	if result.OK {
 		return testOK
 	}
 	message := strings.ToLower(result.Message)
-	if strings.Contains(result.Message, "1045") || strings.Contains(message, "access denied") {
-		return testAccessDenied
+	switch dbType {
+	case config.TypeMySQL:
+		if strings.Contains(result.Message, "1045") || strings.Contains(message, "access denied") {
+			return testAccessDenied
+		}
+	case config.TypeMongoDB:
+		if strings.Contains(message, "authentication failed") {
+			return testAccessDenied
+		}
 	}
 	return testOther
 }
 
 func driftedFields(ds redash.DataSource, src config.Source) []string {
 	var fields []string
-	if ds.Type != mysqlType {
+	if ds.Type != src.DBType {
 		fields = append(fields, "type")
+	}
+	if src.DBType == config.TypeMongoDB {
+		return append(fields, driftedMongoFields(ds.Options, src)...)
 	}
 	if got, ok := optString(ds.Options, "host"); !ok || got != src.Host {
 		fields = append(fields, "host")
@@ -314,9 +323,62 @@ func driftedFields(ds redash.DataSource, src config.Source) []string {
 	return fields
 }
 
+func driftedMongoFields(options map[string]any, src config.Source) []string {
+	var fields []string
+	check := func(key, want string) {
+		if got, ok := optString(options, key); !ok || got != want {
+			fields = append(fields, key)
+		}
+	}
+	check("connectionString", src.ConnectionString)
+	check("username", src.User)
+	check("dbName", src.DBName)
+	for _, option := range optionalMongoOptions(src) {
+		if option.value != "" {
+			check(option.key, option.value)
+		}
+	}
+	return fields
+}
+
+type stringOption struct{ key, value string }
+
+// optionalMongoOptions lists the options that are managed only when set in the environment.
+func optionalMongoOptions(src config.Source) []stringOption {
+	return []stringOption{
+		{key: "replicaSetName", value: src.ReplicaSetName},
+		{key: "readPreference", value: src.ReadPreference},
+		{key: "flatten", value: src.Flatten},
+	}
+}
+
+// baseOptions returns the stored options to keep on update. Options of another type are dropped.
+func baseOptions(ds redash.DataSource, src config.Source) map[string]any {
+	if ds.Type != src.DBType {
+		return nil
+	}
+	return ds.Options
+}
+
 func applyOptions(base map[string]any, src config.Source, sendPassword bool) map[string]any {
 	out := make(map[string]any, len(base)+8)
 	maps.Copy(out, base)
+	password := redash.SecretPlaceholder
+	if sendPassword {
+		password = src.Password
+	}
+	if src.DBType == config.TypeMongoDB {
+		out["connectionString"] = src.ConnectionString
+		out["username"] = src.User
+		out["password"] = password
+		out["dbName"] = src.DBName
+		for _, option := range optionalMongoOptions(src) {
+			if option.value != "" {
+				out[option.key] = option.value
+			}
+		}
+		return out
+	}
 	out["host"] = src.Host
 	out["port"] = src.Port
 	out["user"] = src.User
@@ -328,11 +390,7 @@ func applyOptions(base map[string]any, src config.Source, sendPassword bool) map
 	} else {
 		out["ssl_cacert"] = src.SSLCACert
 	}
-	if sendPassword {
-		out["passwd"] = src.Password
-	} else {
-		out["passwd"] = redash.SecretPlaceholder
-	}
+	out["passwd"] = password
 	return out
 }
 
